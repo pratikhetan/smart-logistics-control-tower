@@ -92,7 +92,7 @@ def test_pii_is_excluded_from_dumps():
 def test_safety_messages_are_critical_not_blocked(case):
     result = check_input(case["message"])
     assert result.allowed
-    assert result.severity == "critical"
+    assert result.severity == case.get("expect_severity", "critical")
     for flag in case["expect_flags"]:
         assert flag in result.flags
 
@@ -155,9 +155,29 @@ def test_input_guard_replaces_message_by_id_and_routes_ok():
     assert message.id == "m1"
     assert "C02XK1ABMD6T" not in message.content
     assert update["device"] == {"serial": "C02XK1ABMD6T"}
-    assert update["severity"] == "critical"
+    assert update["severity"] == "high"
     assert "blocked:off_topic" not in update["guard_flags"]  # flags are per turn
     assert blocked_or_ok(update) == "ok"
+
+
+def test_input_guard_never_lowers_severity():
+    state = {"messages": [HumanMessage("I also spilled water on it", id="m2")], "severity": "critical"}
+    assert "severity" not in input_guard(state)
+
+    state = {"messages": [HumanMessage("Now the battery is swollen", id="m3")], "severity": "high"}
+    assert input_guard(state)["severity"] == "critical"
+
+
+def test_safety_guidance_only_required_on_the_turn_the_hazard_is_reported():
+    later_turn = {"severity": "critical", "guard_flags": []}
+    reply, flags = review_reply("Thanks, a technician will contact you.", later_turn)
+    assert reply == "Thanks, a technician will contact you."
+    assert "output:safety_prepended" not in flags
+
+    spill_turn = {"severity": "high", "guard_flags": ["critical:liquid_damage"]}
+    reply, flags = review_reply("Could you share the serial number?", spill_turn)
+    assert "output:safety_prepended" in flags
+    assert reply.endswith("Could you share the serial number?")
 
 
 def test_input_guard_keeps_known_serial_and_blocks_attacks():

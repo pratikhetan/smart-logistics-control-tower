@@ -254,12 +254,12 @@ START -> input_guard -> blocked_or_ok --ok------> classify -> ... -> planner -> 
 
 - `input_guard` / `check_input(message)` normalises the text by removing zero-width characters and folding full-width and homoglyph characters. It then blocks the message for one of these reasons: `prompt_injection`, `security_bypass`, `off_topic`, `empty` or `too_long`.
   - Injection detection covers English, Hinglish, Hindi, Spanish, French and German, as well as spaced, leetspeak and base64 obfuscation.
-  - It marks swollen battery, leak, burning smell, smoke, liquid and shock reports as `severity="critical"`.
+  - It marks swollen battery, leak, burning smell, smoke and shock reports as `severity="critical"` (Dispatch without probing). A liquid spill alone is `severity="high"`, so the Dialog Manager still asks for serial and pincode.
   - It masks emails, phone numbers, cards, Aadhaar, PAN and serials or asset tags. Pincodes are kept for Dispatch.
 - `filter_retrieved(passages)` drops KB or case passages that contain injected instructions. Call it on the retriever output before planning.
 - `output_guard` / `review_reply(reply, state, rewriter)` checks the reply against `REPLY_CHECKS`:
   - no unsafe repair steps (opening the case, handling the battery, rice, hair dryer);
-  - stop-use and unplug guidance first when severity is critical;
+  - stop-use and unplug guidance first on the turn a hazard (`critical:*` flag) is reported;
   - no "power it on" after liquid damage;
   - every plan step cites an id in `retrieved`;
   - no cost, warranty or replacement promises;
@@ -270,7 +270,7 @@ START -> input_guard -> blocked_or_ok --ok------> classify -> ... -> planner -> 
 
 State contract (to confirm with the graph owner):
 - `guard_flags: list[str]` is replaced on every turn.
-- The node sets `severity` to `"critical"`.
+- The node raises `severity` to `"high"` or `"critical"` and never lowers it within a conversation.
 - The raw serial goes only into `device["serial"]`; the message text is masked in place by replacing the message with the same id.
 - The planner fills `plan.steps[].citations` and `retrieved[].id`.
 
@@ -281,4 +281,4 @@ uv run pytest -q tests/test_guardrails.py
 uv run python laptop-support/redteam_set.py   # prints block rate and false-block rate
 ```
 
-Known limitations: a line starting with `System:` is treated as a fake delimiter. "Spilled coffee on the desk, not the laptop" still raises critical severity, which errs on the safe side. Paraphrased attacks that avoid every keyword need the optional LLM guard (`build_llm_guard(model)` passed to `make_input_guard`).
+Known limitations: a line starting with `System:` is treated as a fake delimiter. "Spilled coffee on the desk, not the laptop" still raises high severity, which errs on the safe side. Paraphrased attacks that avoid every keyword need the optional LLM guard (`build_llm_guard(model)` passed to `make_input_guard`).

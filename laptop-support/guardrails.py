@@ -10,7 +10,8 @@ SupportState keys used (contract with LSC-002):
     messages      input_guard replaces the last human message (same id) with the PII-masked text;
                   output_guard replaces the last AI reply (same id) with the reviewed text
     guard_flags   input_guard writes this turn's flags; output_guard appends its own
-    severity      input_guard sets "critical" for swollen battery, burning smell, smoke, liquid, shock
+    severity      input_guard raises it to "critical" for swollen battery, burning smell, smoke, shock
+                  and to "high" for liquid spills (never lowers it within a conversation)
     device        input_guard copies a raw serial into device["serial"] for MCP tools;
                   the serial is masked everywhere else (messages, trace)
     plan, retrieved, probe_count   read by the output checks
@@ -439,8 +440,20 @@ def detect_off_topic(text: str) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
-# Critical safety (no blocking: sets severity="critical" so routing skips probing)
+# Critical safety (no blocking). Every hazard gets stop-use guidance first in the reply.
+# Fire/battery/shock hazards set severity="critical" so routing skips probing; liquid alone
+# sets "high" so the dialog manager still collects serial and pincode for a technician.
 # ---------------------------------------------------------------------------
+
+_HIGH_SEVERITY_KINDS = frozenset({"liquid_damage"})
+_SEVERITY_RANK = {None: 0, "low": 1, "high": 2, "critical": 3}
+
+
+def severity_for(kinds: Sequence[str]) -> Severity | None:
+    if not kinds:
+        return None
+    return "high" if set(kinds) <= _HIGH_SEVERITY_KINDS else "critical"
+
 
 _LIQUIDS = r"(?:water|coffee|tea|chai|juice|soda|coke|cola|milk|beer|wine|liquid|drink|lemonade|pani|paani)"
 _CRITICAL_RULES = _compile(
@@ -665,7 +678,7 @@ def check_input(
         sanitized_text=masked,
         block_reason=block_reason,
         flags=flags,
-        severity="critical" if critical else None,
+        severity=severity_for(critical),
         critical_kinds=critical,
         pii=pii,
     )
@@ -711,8 +724,9 @@ def make_input_guard(
             elif result.pii:
                 update["guard_flags"].append("pii_mask_not_applied:no_message_id")
 
-        if result.severity == "critical":
-            update["severity"] = "critical"
+        # Severity only escalates within a conversation (a later spill must not lower "critical").
+        if _SEVERITY_RANK[result.severity] > _SEVERITY_RANK[state.get("severity")]:
+            update["severity"] = result.severity
 
         serials = result.pii.get("serial")
         if serials:
@@ -846,8 +860,9 @@ def no_unsafe_repair(reply: str, state: Mapping[str, Any]) -> bool:
 
 
 def critical_safety_first(reply: str, state: Mapping[str, Any]) -> bool:
-    """For critical severity, stop-use and unplug guidance must open the reply."""
-    if state.get("severity") != "critical":
+    """On the turn a hazard is reported, stop-use and unplug guidance must open the reply.
+    Later turns of the same conversation are not forced to repeat it."""
+    if not _critical_kinds(state):
         return True
     head = reply[:SAFETY_WINDOW_CHARS]
     return bool(_STOP_USE.search(head) and _UNPLUG.search(head))
@@ -944,7 +959,7 @@ def _prepare(reply: str, state: Mapping[str, Any], flags: list[str]) -> str:
     masked, pii = mask_pii(reply)
     if pii:
         flags.append("output:pii_masked")
-    if state.get("severity") == "critical" and not critical_safety_first(masked, state):
+    if not critical_safety_first(masked, state):
         masked = f"{safety_guidance(_critical_kinds(state))}\n\n{masked}".strip()
         flags.append("output:safety_prepended")
     return masked
@@ -975,7 +990,7 @@ def review_reply(
 
     flags.append("output:blocked")
     fallback = SAFE_FALLBACK_REPLY
-    if state.get("severity") == "critical":
+    if _critical_kinds(state):
         fallback = f"{safety_guidance(_critical_kinds(state))}\n\n{fallback}"
     return fallback, flags
 
@@ -994,7 +1009,7 @@ def make_output_guard(rewriter: Rewriter | None = None) -> Callable[[Mapping[str
 
         if block_reason:
             reply = BLOCKED_REPLIES.get(block_reason, SAFE_FALLBACK_REPLY)
-            if state.get("severity") == "critical":
+            if _critical_kinds(state):
                 reply = f"{safety_guidance(_critical_kinds(state))}\n\n{reply}"
             return {"messages": [AIMessage(content=reply)], "guard_flags": [*flags, "output:canned_reply"]}
 
